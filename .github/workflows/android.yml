@@ -67,7 +67,7 @@ jobs:
           src = open('src/meson.build').read().split('if host_machine')[0]
           import re
           files = ['src/' + f for f in re.findall(r"'([^']+\.cpp)'", src)] + ['src/main.cpp', 'src/app.cpp']
-          lua = re.findall(r"'(lua/[a-z]+\.c)'", '\n'.join(l for l in open('lib/meson.build') if not l.strip().startswith('#')))
+          lua = re.findall(r"'(lua/[a-z0-9]+\.c)'", '\n'.join(l for l in open('lib/meson.build') if not l.strip().startswith('#')))
           lua = ['lib/' + f for f in lua]
           files += lua + ['lib/fmt/src/format.cc', 'version.cpp', 'dlg_android.cpp']
           r = '${R}/'
