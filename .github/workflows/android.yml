@@ -274,7 +274,7 @@ jobs:
                   return out[0];
               }
               private String readCrash() {
-                  File f = new File(getFilesDir(), "log.txt");
+                  File f = new File(getFilesDir(), ".config/PopTracker/log.txt");
                   try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
                       byte[] b = new byte[(int) Math.min(r.length(), 12000)];
                       r.seek(r.length() - b.length);
