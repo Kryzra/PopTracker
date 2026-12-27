@@ -80,10 +80,38 @@ jobs:
               *['add_subdirectory(${R}/ext/%s %s)' % (x, x) for x in ('SDL', 'SDL_image', 'SDL_ttf')],
               'add_library(main SHARED %s)' % ' '.join(r + f for f in files),
               'set_source_files_properties(%s PROPERTIES LANGUAGE CXX)' % ' '.join(r + f for f in lua),
-              'target_compile_definitions(main PRIVATE ASIO_STANDALONE ASIO_HEADER_ONLY JSON_HAS_CPP_17 LUA_CPP LUA_USE_POSIX)',
+              'target_compile_definitions(main PRIVATE ASIO_STANDALONE ASIO_HEADER_ONLY JSON_HAS_CPP_17 LUA_CPP LUA_USE_POSIX NDEBUG)',
               'target_include_directories(main PRIVATE ${R} ${R}/src ${R}/lib ${R}/ext/inc ${R}/ext/openssl/include ' + ' '.join(r + 'lib/' + d for d in ['asio/include', 'fmt/include', 'json/include', 'lua', 'miniz', 'valijson/include', 'wswrap/include']) + ')',
               'target_link_libraries(main SDL2::SDL2 SDL2_image::SDL2_image SDL2_ttf::SDL2_ttf ${R}/ext/openssl/libssl.a ${R}/ext/openssl/libcrypto.a z log)',
           ]))
+
+          def sub(path, old, new):
+              t = open(path).read()
+              assert old in t, path + ': ' + old
+              open(path, 'w').write(t.replace(old, new))
+          w = 'src/ui/defaulttrackerwindow.cpp'
+          sub(w, '32-4', '84')
+          sub(w, '_size.width,32)', '_size.width,90)')
+          l = 'src/ui/loadpackwidget.cpp'
+          sub(l, 'DEFAULT_FONT_SIZE - 2', '(DEFAULT_FONT_SIZE - 2) * 3')
+          sub(l, 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE)', 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE * 3)')
+          sub(l, '0,0,24,0, asset', '0,0,72,0, asset')
+          sub(l, '{24, 0}', '{72, 0}')
+          u = 'src/uilib/ui.cpp'
+          sub(u, 'namespace Ui {', 'static Uint32 downTime; static int downX, downY;\nnamespace Ui {')
+          sub(u, """                    const int y = ev.button.y;
+                              auto winIt = _windows.find(ev.button.windowID);
+                              if (winIt != _windows.end()) {
+                                  winIt->second->onMouseDown""", """                    const int y = ev.button.y;
+                              downTime = SDL_GetTicks(); downX = x; downY = y;
+                              auto winIt = _windows.find(ev.button.windowID);
+                              if (winIt != _windows.end()) {
+                                  winIt->second->onMouseDown""")
+          sub(u, """                    EVENT_LOCK(this);
+                              const int button = ev.button.button;""", """                    EVENT_LOCK(this);
+                              const bool longPress = SDL_GetTicks() - downTime >= 500
+                                      && abs(ev.button.x - downX) < 30 && abs(ev.button.y - downY) < 30;
+                              const int button = longPress ? SDL_BUTTON_RIGHT : ev.button.button;""")
           EOF
 
           cat > $J/de/kryzra/poptracker/MainActivity.java <<'EOF'
@@ -144,17 +172,20 @@ jobs:
           include ':app'
           EOF
 
+          echo 'MIIEMwIBAzCCA+kGCSqGSIb3DQEHAaCCA9oEggPWMIID0jCCAnIGCSqGSIb3DQEHBqCCAmMwggJfAgEAMIICWAYJKoZIhvcNAQcBMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAj1p50mLsxR5gICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEC45C36DWBi9Init5ISpbguAggHwTpfAHLBZiZKgB4qFDEjnZ+dO0neK0/S38dRkyIUApBBCqcd+FMERYtlmTR7yck02dYi8aQOl+HC7dqMXvB236ikwxtERez3vCRobNrAihsLhAuxAjBK6AlmANhhjDGh3bzfugos+vhI+c9Y0dNR/SFJUdPp9PoP6ieI+Td1O3PjavEPFQjvhX7uiE0V8PosC3Wkk+rmqIV6zbHevJuuJ9MYFQnR0qjVtqiamVXpzTlAMk/BFILrc93PPeXW5iIgK+/nXbKGN6De9+LirUN/+Lv7LPXkbM05NfM5GEvLh9Wk90z0tcVLUrKY2cmOPpqSSWDGxBaCRmE/a1b1qvNqzasn2QVA64dAEKNx3WwPeEFGMLJZFUvNzq99KLWmK4gaSGhDBFocOBJeTCuWYlJ5IFpBWMLP+WTGAIvoQWi1V/e5xSrMmQdUw03FA7Sfx7KmGHWcdtRTXDrLlVl1D+OC36C5RCcQSIbwvcYU5JI24/JNlGQujV37ql+mLN/BxLNX0bUI/BDvgToDFv5woAnW0Q+3ufFPGsUskqxIGECn5898FhTkoLwkOjaXVeJM/EG4hQAryJJZ5p4dXFbf4LD3xhZZRq0TWJkHFbTkhlaD2gVuiZA1k2yfAYzrzpUabCuHp/o/Nea7+6UJ5la6y4StOrjCCAVgGCSqGSIb3DQEHAaCCAUkEggFFMIIBQTCCAT0GCyqGSIb3DQEMCgECoIHvMIHsMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAgdxC+g1vTZ2QICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEHCr0hxnyxq4BLjvsdfp8o4EgZA6zOoQYbZE9Lf/tf7kaVsnFRaF5L0wJkw/JQN90IgXNIIGko38AOprTlhebaHI0oCbjBcOx2gdCHiC8LKF+phMKXod3jbsVDBqGFqqT0NR+lWF3W7YSctRYw2UZUb17crhek+kDDyfmhbZnHj1lNkgDbj2D7mt9+wC3CDv9WPNp7OknDQHAhi/S10VVDMWBq4xPDAVBgkqhkiG9w0BCRQxCB4GAGsAZQB5MCMGCSqGSIb3DQEJFTEWBBS/WS5bw8XkXVgo6a50MqvZHo9QfjBBMDEwDQYJYIZIAWUDBAIBBQAEIGiWYYsVIrm8aSB2rv41EYKdMEKFRLaeL/qmSI8dp1XEBAjmC0qjKNEc2gICCAA=' | base64 -d > $A/key.p12
+
           cat > $A/build.gradle <<EOF
           plugins { id 'com.android.application' version '8.5.2' }
           android {
             namespace 'de.kryzra.poptracker'
             compileSdk 34
+            signingConfigs { debug { storeFile file('key.p12'); storeType 'pkcs12'; storePassword 'android'; keyAlias 'key'; keyPassword 'android' } }
             ndkVersion '$NDK'
             defaultConfig {
               applicationId 'de.kryzra.poptracker'
               minSdk 24
               targetSdk 34
-              versionCode 1
+              versionCode $GITHUB_RUN_NUMBER
               versionName '0.36.0'
               ndk { abiFilters 'arm64-v8a' }
               externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared'; targets 'main' } }
