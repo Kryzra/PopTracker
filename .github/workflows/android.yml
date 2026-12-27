@@ -113,8 +113,6 @@ jobs:
           w = 'src/ui/defaulttrackerwindow.cpp'
           sub(w, '32-4', '84')
           sub(w, '_size.width,32)', '_size.width,90)')
-          sub(w, 'hbox->addChild(_btnBroadcast);', '')
-          sub(w, 'hbox->addChild(_btnPackSettings);', '')
           l = 'src/ui/loadpackwidget.cpp'
           sub(l, 'DEFAULT_FONT_SIZE - 2', '(DEFAULT_FONT_SIZE - 2) * 3')
           sub(l, 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE)', 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE * 3)')
@@ -135,6 +133,50 @@ jobs:
                               const bool longPress = SDL_GetTicks() - downTime >= 500
                                       && abs(ev.button.x - downX) < 30 && abs(ev.button.y - downY) < 30;
                               const int button = longPress ? SDL_BUTTON_RIGHT : ev.button.button;""")
+          h = 'src/ui/defaulttrackerwindow.h'
+          sub(h, 'void showOpen', """void closeOverlay();
+              void toggleOverlay(Tracker* tracker, const std::string& layout);
+              TrackerView* _overlay = nullptr;
+              std::string _overlayLayout;
+              void showOpen""")
+          sub(w, 'lbl = new Label(0,0,0,84,_font, name);', 'lbl = new Label(0,0,0,84,_fontStore->getFont(DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE * 3), name);')
+          sub(w, 'void DefaultTrackerWindow::showOpen()', """void DefaultTrackerWindow::closeOverlay()
+          {
+              if (!_overlay) return;
+              removeChild(_overlay);
+              delete _overlay;
+              _overlay = nullptr;
+              if (_view) _view->setVisible(true);
+          }
+          void DefaultTrackerWindow::toggleOverlay(Tracker* tracker, const std::string& layout)
+          {
+              const bool same = _overlay && _overlayLayout == layout;
+              closeOverlay();
+              if (same || !tracker) return;
+              const int top = _menu->getTop() + _menu->getHeight();
+              _overlay = new TrackerView(0, top, _size.width, _size.height - top, tracker, layout, _fontStore);
+              _overlayLayout = layout;
+              if (_view) _view->setVisible(false);
+              addChild(_overlay);
+          }
+          void DefaultTrackerWindow::showOpen()""")
+          sub(w, 'TrackerWindow::setSize(size);', 'TrackerWindow::setSize(size);\n    if (_overlay) _overlay->setSize({size.width, size.height - _overlay->getTop()});')
+          t = open(w).read()
+          import re
+          t, n = re.subn(r'(void DefaultTrackerWindow::setTracker\([^)]*\)\s*\{)', r'\1\n    closeOverlay();', t)
+          assert n >= 1
+          open(w, 'w').write('#include "defaults.h"\n' + t)
+          m = 'src/poptracker.cpp'
+          sub(m, """MENU_BROADCAST) {
+                      showBroadcast();""", """MENU_BROADCAST) {
+                      static_cast<Ui::DefaultTrackerWindow*>(_win)->toggleOverlay(_tracker, "tracker_broadcast");""")
+          sub(m, """if (!_tracker) return;
+          #ifndef __EMSCRIPTEN__ // no multi-window support (yet)
+                      if (_settings)""", """if (!_tracker) return;
+                      static_cast<Ui::DefaultTrackerWindow*>(_win)->toggleOverlay(_tracker, "settings_popup");
+                      return;
+          #ifndef __EMSCRIPTEN__ // no multi-window support (yet)
+                      if (_settings)""")
           EOF
 
           cat > $J/de/kryzra/poptracker/MainActivity.java <<'EOF'
