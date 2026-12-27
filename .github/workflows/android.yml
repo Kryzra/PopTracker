@@ -1,4 +1,4 @@
-name: Android APK
+ name: Android APK
 on: workflow_dispatch
 jobs:
   apk:
@@ -29,9 +29,57 @@ jobs:
           A=app; J=$A/src/main/java
           mkdir -p $J/de/kryzra/poptracker $A/src/main/assets/pt
           cp -r ext/SDL/android-project/app/src/main/java/org $J/
+          sed -i 's/new Thread(new SDLMain(), "SDLThread")/new Thread(null, new SDLMain(), "SDLThread", 8388608)/' $J/org/libsdl/app/SDLActivity.java
           cp assets/* $A/src/main/assets/pt/
 
           cat > dlg_android.cpp <<'EOF'
+          #include <unistd.h>
+          #include <stdlib.h>
+          #include <signal.h>
+          #include <unwind.h>
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <exception>
+          #include <initializer_list>
+          static _Unwind_Reason_Code frame(struct _Unwind_Context* c, void* n) {
+              uintptr_t pc = _Unwind_GetIP(c);
+              Dl_info i = {};
+              if (pc && dladdr((void*)pc, &i))
+                  fprintf(stderr, "  %s +0x%zx %s\n", i.dli_fname, (size_t)(pc - (uintptr_t)i.dli_fbase), i.dli_sname ? i.dli_sname : "");
+              return ++*(int*)n < 40 ? _URC_NO_REASON : _URC_END_OF_STACK;
+          }
+          static void onCrash(int sig) {
+              int n = 0;
+              fprintf(stderr, "=== CRASH signal %d\n", sig);
+              _Unwind_Backtrace(frame, &n);
+              fflush(stderr);
+              signal(sig, SIG_DFL);
+              raise(sig);
+          }
+          extern "C" void installCrashLog() {
+              if (!freopen("log.txt", "w", stderr)) return;
+              dup2(fileno(stderr), fileno(stdout));
+              setvbuf(stdout, nullptr, _IOLBF, 4096);
+              setvbuf(stderr, nullptr, _IONBF, 0);
+              static char altStack[65536];
+              stack_t st = {};
+              st.ss_sp = altStack;
+              st.ss_size = sizeof(altStack);
+              sigaltstack(&st, nullptr);
+              struct sigaction a = {};
+              a.sa_handler = onCrash;
+              a.sa_flags = SA_ONSTACK;
+              for (int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL}) sigaction(sig, &a, nullptr);
+              std::set_terminate([] {
+                  if (auto e = std::current_exception()) {
+                      try { std::rethrow_exception(e); }
+                      catch (const std::exception& ex) { fprintf(stderr, "Exception: %s\n", ex.what()); }
+                      catch (...) { fprintf(stderr, "Unknown exception\n"); }
+                  }
+                  abort();
+              });
+          }
           #include <jni.h>
           #include <SDL2/SDL.h>
           #include "uilib/dlg.h"
@@ -77,8 +125,8 @@ jobs:
           python3 - <<'EOF'
           p = 'src/main.cpp'
           s = open(p).read()
-          s = '#ifdef __ANDROID__\n#include <SDL2/SDL.h>\n#include <unistd.h>\n#include <stdlib.h>\n#endif\n' + s
-          s = s.replace('int main(int argc, char** argv)\n{', 'int main(int argc, char** argv)\n{\n#ifdef __ANDROID__\n    if (getenv("HOME")) (void)chdir(getenv("HOME"));\n#endif')
+          s = '#ifdef __ANDROID__\nextern "C" void installCrashLog();\n#include <SDL2/SDL.h>\n#include <unistd.h>\n#include <stdlib.h>\n#endif\n' + s
+          s = s.replace('int main(int argc, char** argv)\n{', 'int main(int argc, char** argv)\n{\n#ifdef __ANDROID__\n    if (getenv("HOME")) (void)chdir(getenv("HOME"));\n    installCrashLog();\n#endif')
           open(p, 'w').write(s)
           v = open('src/version.h.in').read()
           for k, x in dict(MAJOR='0', MINOR='36', REVISION='0', EXTRA='', PRERELEASE_FLAG='0').items():
@@ -103,7 +151,7 @@ jobs:
               'set_source_files_properties(%s PROPERTIES LANGUAGE CXX)' % ' '.join(r + f for f in lua),
               'target_compile_definitions(main PRIVATE ASIO_STANDALONE ASIO_HEADER_ONLY JSON_HAS_CPP_17 LUA_CPP LUA_USE_POSIX NDEBUG)',
               'target_include_directories(main PRIVATE ${R} ${R}/src ${R}/lib ${R}/ext/inc ${R}/ext/openssl/include ' + ' '.join(r + 'lib/' + d for d in ['asio/include', 'fmt/include', 'json/include', 'lua', 'miniz', 'valijson/include', 'wswrap/include']) + ')',
-              'target_link_libraries(main SDL2::SDL2 SDL2_image::SDL2_image SDL2_ttf::SDL2_ttf ${R}/ext/openssl/libssl.a ${R}/ext/openssl/libcrypto.a z log)',
+              'target_link_libraries(main SDL2::SDL2 SDL2_image::SDL2_image SDL2_ttf::SDL2_ttf ${R}/ext/openssl/libssl.a ${R}/ext/openssl/libcrypto.a z log dl)',
           ]))
 
           def sub(path, old, new):
@@ -198,7 +246,16 @@ jobs:
                       for (String n : getAssets().list("pt")) copy(getAssets().open("pt/" + n), new File(home, "assets/" + n));
                   } catch (Exception e) { throw new RuntimeException(e); }
                   importPack(getIntent());
+                  String crash = readCrash();
                   super.onCreate(state);
+                  try {
+                      Toast.makeText(this, "Build " + getPackageManager().getPackageInfo(getPackageName(), 0).versionCode, Toast.LENGTH_LONG).show();
+                  } catch (Exception e) {}
+                  if (crash != null) new android.app.AlertDialog.Builder(this)
+                      .setTitle("Letzter Absturz")
+                      .setPositiveButton("Log kopieren", (d, w) -> ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                          .setPrimaryClip(android.content.ClipData.newPlainText("log", crash)))
+                      .setNegativeButton("Schliessen", null).show();
               }
               public String input(String message, String def, boolean password) {
                   final String[] out = {null};
@@ -215,6 +272,16 @@ jobs:
                   });
                   try { done.await(); } catch (InterruptedException x) { return null; }
                   return out[0];
+              }
+              private String readCrash() {
+                  File f = new File(getFilesDir(), "log.txt");
+                  try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+                      byte[] b = new byte[(int) Math.min(r.length(), 12000)];
+                      r.seek(r.length() - b.length);
+                      r.readFully(b);
+                      String s = new String(b, "UTF-8");
+                      return s.contains("=== CRASH") ? s : null;
+                  } catch (IOException e) { return null; }
               }
               @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); importPack(i); }
               private void importPack(Intent i) {
