@@ -1,0 +1,167 @@
+name: Android APK
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      NDK: 26.3.11579264
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: black-sliver/PopTracker, ref: v0.36.0, submodules: true}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Libraries
+        run: |
+          echo y | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;$NDK" "cmake;3.22.1"
+          mkdir ext && cd ext
+          git clone --depth 1 -b release-2.30.9 https://github.com/libsdl-org/SDL.git
+          git clone --depth 1 -b release-2.8.2 https://github.com/libsdl-org/SDL_image.git
+          git clone --depth 1 -b release-2.22.0 --recursive https://github.com/libsdl-org/SDL_ttf.git
+          git clone --depth 1 -b openssl-3.0.15 https://github.com/openssl/openssl.git
+          mkdir -p inc/SDL2 && cp SDL/include/*.h SDL_image/include/*.h SDL_ttf/SDL_ttf.h inc/SDL2/
+          export ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK
+          export PATH=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+          cd openssl && ./Configure android-arm64 -D__ANDROID_API__=24 no-shared no-tests && make -j4 build_libs
+      - name: Android project
+        run: |
+          A=app; J=$A/src/main/java
+          mkdir -p $J/de/kryzra/poptracker $A/src/main/assets/pt
+          cp -r ext/SDL/android-project/app/src/main/java/org $J/
+          cp assets/* $A/src/main/assets/pt/
+
+          cat > dlg_android.cpp <<'EOF'
+          #include <SDL2/SDL.h>
+          #include "uilib/dlg.h"
+          namespace Ui {
+          bool Dlg::hasGUI() { return true; }
+          bool Dlg::InputBox(const std::string&, const std::string&, const std::string&, std::string&, bool) { return false; }
+          bool Dlg::OpenFile(const std::string&, const fs::path&, const std::list<FileType>&, fs::path&, bool) { return false; }
+          bool Dlg::SaveFile(const std::string&, const fs::path&, const std::list<FileType>&, fs::path&) { return false; }
+          Dlg::Result Dlg::MsgBox(const std::string& title, const std::string& message, Buttons btns, Icon, Result dflt) {
+              SDL_MessageBoxButtonData b[3]; int n = 0;
+              auto add = [&](Result r, const char* text) { b[n++] = {0, (int)r, text}; };
+              if (btns == Buttons::OK || btns == Buttons::OKCancel) add(Result::OK, "OK");
+              else { add(Result::Yes, "Yes"); add(Result::No, "No"); }
+              if (btns == Buttons::OKCancel || btns == Buttons::YesNoCancel) add(Result::Cancel, "Cancel");
+              SDL_MessageBoxData d = {0, nullptr, title.c_str(), message.c_str(), n, b, nullptr};
+              int id = (int)dflt;
+              if (SDL_ShowMessageBox(&d, &id) != 0) return dflt;
+              return (Result)id;
+          }
+          }
+          EOF
+
+          python3 - <<'EOF'
+          p = 'src/main.cpp'
+          s = open(p).read()
+          s = '#ifdef __ANDROID__\n#include <SDL2/SDL.h>\n#include <unistd.h>\n#include <stdlib.h>\n#endif\n' + s
+          s = s.replace('int main(int argc, char** argv)\n{', 'int main(int argc, char** argv)\n{\n#ifdef __ANDROID__\n    if (getenv("HOME")) (void)chdir(getenv("HOME"));\n#endif')
+          open(p, 'w').write(s)
+          v = open('src/version.h.in').read()
+          for k, x in dict(MAJOR='0', MINOR='36', REVISION='0', EXTRA='', PRERELEASE_FLAG='0').items():
+              v = v.replace('@VERSION_%s@' % k, x)
+          open('version.h', 'w').write(v)
+          open('version.cpp', 'w').write('const char* APP_VCS_TAG = "android";\n')
+          src = open('src/meson.build').read().split('if host_machine')[0]
+          import re
+          files = ['src/' + f for f in re.findall(r"'([^']+\.cpp)'", src)] + ['src/main.cpp', 'src/app.cpp']
+          lua = re.findall(r"'(lua/[a-z]+\.c)'", '\n'.join(l for l in open('lib/meson.build') if not l.strip().startswith('#')))
+          lua = ['lib/' + f for f in lua]
+          files += lua + ['lib/fmt/src/format.cc', 'version.cpp', 'dlg_android.cpp']
+          r = '${R}/'
+          open('app/CMakeLists.txt', 'w').write('\n'.join([
+              'cmake_minimum_required(VERSION 3.22)', 'project(main C CXX)', 'set(CMAKE_CXX_STANDARD 17)',
+              'set(R ${CMAKE_CURRENT_SOURCE_DIR}/..)',
+              'set(SDL2TTF_VENDORED ON)',
+              *['set(SDL2IMAGE_%s OFF)' % x for x in ('AVIF', 'WEBP', 'TIF', 'JXL', 'SAMPLES')],
+              'set(SDL2TTF_SAMPLES OFF)',
+              *['add_subdirectory(${R}/ext/%s %s)' % (x, x) for x in ('SDL', 'SDL_image', 'SDL_ttf')],
+              'add_library(main SHARED %s)' % ' '.join(r + f for f in files),
+              'set_source_files_properties(%s PROPERTIES LANGUAGE CXX)' % ' '.join(r + f for f in lua),
+              'target_compile_definitions(main PRIVATE ASIO_STANDALONE ASIO_HEADER_ONLY JSON_HAS_CPP_17 LUA_CPP LUA_USE_POSIX)',
+              'target_include_directories(main PRIVATE ${R} ${R}/src ${R}/lib ${R}/ext/inc ${R}/ext/openssl/include ' + ' '.join(r + 'lib/' + d for d in ['asio/include', 'fmt/include', 'json/include', 'lua', 'miniz', 'valijson/include', 'wswrap/include']) + ')',
+              'target_link_libraries(main SDL2::SDL2 SDL2_image::SDL2_image SDL2_ttf::SDL2_ttf ${R}/ext/openssl/libssl.a ${R}/ext/openssl/libcrypto.a z log)',
+          ]))
+          EOF
+
+          cat > $J/de/kryzra/poptracker/MainActivity.java <<'EOF'
+          package de.kryzra.poptracker;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.system.Os;
+          import android.widget.Toast;
+          import java.io.*;
+          import org.libsdl.app.SDLActivity;
+          public class MainActivity extends SDLActivity {
+              @Override protected String[] getLibraries() { return new String[]{"SDL2", "SDL2_image", "SDL2_ttf", "main"}; }
+              @Override protected void onCreate(Bundle state) {
+                  try {
+                      File home = getFilesDir();
+                      Os.setenv("HOME", home.getPath(), true);
+                      new File(home, "assets").mkdirs();
+                      new File(home, "PopTracker/packs").mkdirs();
+                      for (String n : getAssets().list("pt")) copy(getAssets().open("pt/" + n), new File(home, "assets/" + n));
+                  } catch (Exception e) { throw new RuntimeException(e); }
+                  importPack(getIntent());
+                  super.onCreate(state);
+              }
+              @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); importPack(i); }
+              private void importPack(Intent i) {
+                  if (i == null || i.getData() == null) return;
+                  try {
+                      File f = new File(getFilesDir(), "PopTracker/packs/pack_" + System.currentTimeMillis() + ".zip");
+                      copy(getContentResolver().openInputStream(i.getData()), f);
+                      Toast.makeText(this, "Pack importiert - App neu starten", Toast.LENGTH_LONG).show();
+                  } catch (Exception e) { Toast.makeText(this, e.toString(), Toast.LENGTH_LONG).show(); }
+              }
+              private static void copy(InputStream in, File to) throws IOException {
+                  try (InputStream i = in; OutputStream o = new FileOutputStream(to)) {
+                      byte[] b = new byte[65536]; int n;
+                      while ((n = i.read(b)) > 0) o.write(b, 0, n);
+                  }
+              }
+          }
+          EOF
+
+          cat > $A/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="PopTracker" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleInstance"
+                  android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/zip"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > $A/build.gradle <<EOF
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'de.kryzra.poptracker'
+            compileSdk 34
+            ndkVersion '$NDK'
+            defaultConfig {
+              applicationId 'de.kryzra.poptracker'
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName '0.36.0'
+              ndk { abiFilters 'arm64-v8a' }
+              externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared'; targets 'main' } }
+            }
+            externalNativeBuild { cmake { path 'CMakeLists.txt'; version '3.22.1' } }
+          }
+          EOF
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: PopTracker-APK, path: app/build/outputs/apk/debug/*.apk}
