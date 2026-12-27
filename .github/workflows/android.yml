@@ -32,11 +32,32 @@ jobs:
           cp assets/* $A/src/main/assets/pt/
 
           cat > dlg_android.cpp <<'EOF'
+          #include <jni.h>
           #include <SDL2/SDL.h>
           #include "uilib/dlg.h"
           namespace Ui {
           bool Dlg::hasGUI() { return true; }
-          bool Dlg::InputBox(const std::string&, const std::string&, const std::string&, std::string&, bool) { return false; }
+          bool Dlg::InputBox(const std::string& title, const std::string& message, const std::string& dflt, std::string& result, bool password) {
+              JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+              jobject act = (jobject)SDL_AndroidGetActivity();
+              jclass cls = env->GetObjectClass(act);
+              jmethodID m = env->GetMethodID(cls, "input", "(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;");
+              jstring msg = env->NewStringUTF(message.c_str());
+              jstring def = env->NewStringUTF(dflt.c_str());
+              jstring r = (jstring)env->CallObjectMethod(act, m, msg, def, (jboolean)password);
+              const bool ok = r != nullptr;
+              if (ok) {
+                  const char* c = env->GetStringUTFChars(r, nullptr);
+                  result = c;
+                  env->ReleaseStringUTFChars(r, c);
+                  env->DeleteLocalRef(r);
+              }
+              env->DeleteLocalRef(msg);
+              env->DeleteLocalRef(def);
+              env->DeleteLocalRef(cls);
+              env->DeleteLocalRef(act);
+              return ok;
+          }
           bool Dlg::OpenFile(const std::string&, const fs::path&, const std::list<FileType>&, fs::path&, bool) { return false; }
           bool Dlg::SaveFile(const std::string&, const fs::path&, const std::list<FileType>&, fs::path&) { return false; }
           Dlg::Result Dlg::MsgBox(const std::string& title, const std::string& message, Buttons btns, Icon, Result dflt) {
@@ -92,6 +113,8 @@ jobs:
           w = 'src/ui/defaulttrackerwindow.cpp'
           sub(w, '32-4', '84')
           sub(w, '_size.width,32)', '_size.width,90)')
+          sub(w, 'hbox->addChild(_btnBroadcast);', '')
+          sub(w, 'hbox->addChild(_btnPackSettings);', '')
           l = 'src/ui/loadpackwidget.cpp'
           sub(l, 'DEFAULT_FONT_SIZE - 2', '(DEFAULT_FONT_SIZE - 2) * 3')
           sub(l, 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE)', 'DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE * 3)')
@@ -134,6 +157,22 @@ jobs:
                   } catch (Exception e) { throw new RuntimeException(e); }
                   importPack(getIntent());
                   super.onCreate(state);
+              }
+              public String input(String message, String def, boolean password) {
+                  final String[] out = {null};
+                  final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                  runOnUiThread(() -> {
+                      android.widget.EditText e = new android.widget.EditText(this);
+                      e.setSingleLine();
+                      e.setInputType(password ? 129 : 1);
+                      e.setText(def);
+                      new android.app.AlertDialog.Builder(this).setTitle(message).setView(e)
+                          .setPositiveButton("OK", (d, w) -> out[0] = e.getText().toString())
+                          .setNegativeButton("Abbrechen", null)
+                          .setOnDismissListener(d -> done.countDown()).show();
+                  });
+                  try { done.await(); } catch (InterruptedException x) { return null; }
+                  return out[0];
               }
               @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); importPack(i); }
               private void importPack(Intent i) {
